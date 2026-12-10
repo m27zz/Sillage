@@ -8,8 +8,7 @@ Pour un arbre, W = Σ_arêtes taille(sous-arbre)·(n − taille(sous-arbre)) →
 
 from __future__ import annotations
 
-import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations
 
@@ -18,9 +17,7 @@ import numpy as np
 import pandas as pd
 
 from .config import Config
-from .stats import entropy, pct_rank, smoothed_rate
-
-MENTION = re.compile(r"@([\w.]+)")
+from .stats import community_spread, mean_pct_rank, pooled_smoothed_rate
 
 
 # -------------------------------------------------------------------- forêt
@@ -50,13 +47,10 @@ def build_forest(posts: pd.DataFrame, edges: pd.DataFrame) -> Forest:
     for src, tgt in zip(e["source_post"], e["target_post"]):
         if tgt in forest.parent:
             continue
-        node, cycle = src, False
-        while node in forest.parent:  # garde-fou anti-cycle (dates égales)
+        node = src  # garde-fou anti-cycle (dates égales) : tgt ne doit pas être src ni un de ses ancêtres
+        while node != tgt and node in forest.parent:
             node = forest.parent[node]
-            if node == tgt:
-                cycle = True
-                break
-        if cycle or src == tgt:
+        if node == tgt:
             continue
         forest.parent[tgt] = src
         forest.children[src].append(tgt)
@@ -83,11 +77,12 @@ def subtree_sizes(forest: Forest, nodes) -> dict[str, int]:
     return sizes
 
 
-def structural_virality(root: str, forest: Forest, sizes: dict[str, int]) -> float:
+def structural_virality(root: str, desc: list[tuple[str, int]], sizes: dict[str, int]) -> float:
+    """`desc` = forest.descendants(root), passé par l'appelant qui l'a déjà calculé."""
     n = sizes.get(root, 1)
     if n < 2:
         return 0.0
-    w = sum(sizes[d] * (n - sizes[d]) for d, _ in forest.descendants(root))
+    w = sum(sizes[d] * (n - sizes[d]) for d, _ in desc)
     return 2.0 * w / (n * (n - 1))
 
 
@@ -100,24 +95,23 @@ def account_communities(accounts: pd.DataFrame, posts: pd.DataFrame, edges: pd.D
     if given.notna().all():
         return given.astype(str)
 
-    g = nx.Graph()
-    g.add_nodes_from(accounts["account_id"])
+    weights: Counter = Counter()
     acc_of = posts.set_index("post_id")["account_id"]
-    if not edges.empty:
-        for a, b in zip(edges["source_post"].map(acc_of), edges["target_post"].map(acc_of)):
-            if a != b:
-                w = g.get_edge_data(a, b, {}).get("weight", 0.0)
-                g.add_edge(a, b, weight=w + 1.0)
+    for a, b in zip(edges["source_post"].map(acc_of), edges["target_post"].map(acc_of)):
+        if a != b:
+            weights[frozenset((a, b))] += 1.0
     if not comments.empty:
         handles = set(accounts["handle"])
         aud = (comments.assign(acc=comments["post_id"].map(acc_of))
-               .loc[lambda d: ~d["author"].isin(handles)].groupby("acc")["author"].agg(set))
-        for a, b in combinations(aud.index, 2):
+               .loc[lambda d: ~d["author"].isin(handles)].groupby("acc")["author"].agg(set).to_dict())
+        for a, b in combinations(aud, 2):
             shared = len(aud[a] & aud[b])
             if shared >= cfg.min_shared_commenters:
-                jac = shared / len(aud[a] | aud[b])
-                w = g.get_edge_data(a, b, {}).get("weight", 0.0)
-                g.add_edge(a, b, weight=w + 10.0 * jac)
+                weights[frozenset((a, b))] += 10.0 * shared / len(aud[a] | aud[b])
+
+    g = nx.Graph()
+    g.add_nodes_from(accounts["account_id"])
+    g.add_weighted_edges_from((*pair, w) for pair, w in weights.items())
 
     detected = {}
     for i, comm in enumerate(nx.community.louvain_communities(g, weight="weight", seed=cfg.seed)):
@@ -129,51 +123,43 @@ def account_communities(accounts: pd.DataFrame, posts: pd.DataFrame, edges: pd.D
 # ----------------------------------------------------------------- viralité
 def virality(posts: pd.DataFrame, latest: pd.DataFrame, forest: Forest, communities: pd.Series,
              cfg: Config, platform_of: pd.Series) -> pd.DataFrame:
-    acc_of = posts.set_index("post_id")["account_id"]
-    views = latest["views"].reindex(acc_of.index)
-    shares = latest["shares"].reindex(acc_of.index)
-    sizes = subtree_sizes(forest, acc_of.index)
+    acc_series = posts.set_index("post_id")["account_id"]
+    acc_of = acc_series.to_dict()
+    views_s = latest["views"].reindex(acc_series.index)
+    views = views_s.to_dict()
+    comm = communities.to_dict()
+    sizes = subtree_sizes(forest, acc_of)
 
     rows = {}
-    for pid in acc_of.index:
+    for pid, root_acc in acc_of.items():
         desc = forest.descendants(pid)
-        n = 1 + len(desc)
-        depth = max((d for _, d in desc), default=0)
-        root_acc = acc_of[pid]
+        n = sizes[pid]
         other_accs = {acc_of[d] for d, _ in desc} - {root_acc}
-        comms = [communities.get(a, a) for a in other_accs]
-        v = views.get(pid, np.nan)
-        desc_views = np.nansum([views.get(d, np.nan) for d, _ in desc]) if desc else 0.0
-        amp = desc_views / v if (np.isfinite(v) and v > 0) else np.nan
+        n_comm, h_comm = community_spread(other_accs, comm)
+        v = views[pid]
+        amp = np.nansum([views[d] for d, _ in desc]) / v if (np.isfinite(v) and v > 0) else np.nan
         rows[pid] = {
             "n_cascade": n,
             "reprises_directes": sum(1 for d in forest.children.get(pid, []) if acc_of[d] != root_acc),
-            "profondeur": depth,
-            "viralite_structurelle": structural_virality(pid, forest, sizes),
+            "profondeur": max((d for _, d in desc), default=0),
+            "viralite_structurelle": structural_virality(pid, desc, sizes),
             "comptes_repreneurs": len(other_accs),
-            "n_communautes": len(set(comms)),
-            "entropie_communautes": entropy(comms),
+            "n_communautes": n_comm,
+            "entropie_communautes": h_comm,
             "amplification": amp if n > 1 else 0.0,
         }
     out = pd.DataFrame.from_dict(rows, orient="index")
     out.index.name = "post_id"
 
     # Taux de partage lissé, prior = taux global de la plateforme.
-    plat = acc_of.map(platform_of)
-    ok = views.notna() & shares.notna() & (views > 0)
-    prior = (shares[ok].groupby(plat[ok]).sum() / views[ok].groupby(plat[ok]).sum()).reindex(plat).to_numpy()
-    out["taux_partage"] = smoothed_rate(shares.to_numpy(float), views.to_numpy(float), prior, cfg.rate_prior_weight)
+    shares = latest["shares"].reindex(out.index)
+    out["taux_partage"] = pooled_smoothed_rate(shares, views_s, cfg.rate_prior_weight,
+                                               groups=acc_series.map(platform_of))
 
-    def classe(r) -> str:
-        if r["n_cascade"] <= 1:
-            return "aucune"
-        if r["profondeur"] <= 1:
-            return "directe"
-        if r["n_communautes"] >= cfg.cascade_multi_min_communities:
-            return "cascade_multi"
-        return "cascade"
-
-    out["classe_diffusion"] = out.apply(classe, axis=1)
-    parts = [pct_rank(out[c]) for c in ("viralite_structurelle", "entropie_communautes", "amplification", "taux_partage")]
-    out["score_viralite"] = pd.concat(parts, axis=1).mean(axis=1, skipna=True)
+    # Classes : aucune reprise / reprises directes seulement / cascade / cascade multi-communautés.
+    out["classe_diffusion"] = np.select(
+        [out["n_cascade"] <= 1, out["profondeur"] <= 1, out["n_communautes"] >= cfg.cascade_multi_min_communities],
+        ["aucune", "directe", "cascade_multi"], default="cascade")
+    out["score_viralite"] = mean_pct_rank(
+        out[["viralite_structurelle", "entropie_communautes", "amplification", "taux_partage"]])
     return out

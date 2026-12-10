@@ -6,28 +6,18 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from .config import METRICS, Config
 from .conversation import Classifier, conversation, heuristic_classifier, label_comments
 from .influence import influence
 from .narratives import ClaimExtractor, Embedder, narratives
-from .performance import performance, rarity_weights, reference_sets
+from .performance import performance, rarity_weights, ref_positions, reference_sets
 from .preprocess import interpolate_at_ages, latest_values, snapshot_ages, wide
 from .schema import Dataset
 from .stats import pct_rank
 from .velocity import velocity
 from .virality import account_communities, build_forest, virality
-
-PROFILE_AXES = {
-    "performance": "z",
-    "velocite": None,  # rempli dynamiquement : velocite_{velocity_age_h}h
-    "viralite": "score_viralite",
-    "conversation": "score_conversation",
-    "impact": "impact",
-}
-
 
 @dataclass
 class Results:
@@ -101,9 +91,10 @@ class Engine:
         views_wide = wide(at_age, "views")
 
         refs, modes = reference_sets(posts, cfg)
+        ref_pos = ref_positions(views_wide.index, refs)
         weights = rarity_weights(latest, cfg)
-        perf = performance(posts, accounts, latest, views_wide, refs, modes, weights, cfg)
-        vel = velocity(posts["post_id"], s, views_wide, perf, refs, cfg)
+        perf = performance(posts, accounts, latest, views_wide, ref_pos, modes, weights, cfg)
+        vel = velocity(posts["post_id"], s, views_wide, ref_pos, cfg)
 
         communities = account_communities(accounts, posts, ds.edges, ds.comments, cfg)
         forest = build_forest(posts, ds.edges)
@@ -113,15 +104,14 @@ class Engine:
         labeled = label_comments(ds.comments, posts, accounts, self.classifier)
         conv = conversation(labeled, posts, latest, cfg)
 
-        narr, post_narr, impact = narratives(posts, latest, communities, forest, cfg,
-                                             self.claim_extractor, self.embedder)
-        main_narr = (post_narr.sort_values("similarite", ascending=False)
-                     .drop_duplicates("post_id").set_index("post_id")["narratif_id"])
+        narr, post_narr, narr_by_post = narratives(posts, latest, communities, forest, cfg,
+                                                   self.claim_extractor, self.embedder)
 
         base = posts.set_index("post_id")[["account_id", "published_at", "format"]]
+        # Valeur finale estimée sur un post collecté après coup (1er relevé > âge final).
+        base["valeur_finale_approx"] = at_age.groupby("post_id")["approx"].any().reindex(base.index, fill_value=False)
         table = (base.join(latest.add_prefix("dernier_"))
-                 .join(perf).join(vel).join(vir).join(conv)
-                 .join(main_narr).join(impact))
+                 .join(perf).join(vel).join(vir).join(conv).join(narr_by_post))
         table["communaute"] = table["account_id"].map(communities)
 
         accounts_out = influence(accounts, posts, table, forest, post_narr, cfg)
@@ -131,14 +121,15 @@ class Engine:
                        ds.warnings)
 
     def _profile(self, t: pd.DataFrame) -> pd.DataFrame:
+        """Profil à 5 axes, chacun en percentile du corpus, plus les drapeaux."""
         cfg = self.cfg
-        axes = dict(PROFILE_AXES, velocite=f"velocite_{cfg.velocity_age_h}h")
         prof = pd.DataFrame(index=t.index)
         prof["account_id"] = t["account_id"]
-        for name, col in axes.items():
-            prof[name] = pct_rank(t[col]) if col in t.columns else np.nan
-            if name == "viralite":
-                prof[name] = t[col]  # déjà une moyenne de percentiles
+        prof["performance"] = pct_rank(t["z"])
+        prof["velocite"] = pct_rank(t[f"ratio_{cfg.velocity_age_h}h"])
+        prof["viralite"] = pct_rank(t["score_viralite"])
+        prof["conversation"] = pct_rank(t["score_conversation"])
+        prof["impact"] = pct_rank(t["impact"])
         prof["classe_diffusion"] = t["classe_diffusion"]
         prof["suspect"] = t["part_suspect"].fillna(0) >= cfg.suspect_threshold
         prof["longue_traine"] = t["traine"].fillna(0) >= cfg.long_tail_threshold

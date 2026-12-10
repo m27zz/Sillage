@@ -37,14 +37,14 @@ print(res.summary()); res.save("out/")
 | `comments.csv` | comment_id, post_id, author, text, [created_at, parent_id] |
 | `edges.csv` | source_post, target_post, [type, created_at] : target reprend source |
 
-**Relever plusieurs fois chaque post** (≈1h, 3h, 6h, 24h, 72h, 7j) : c'est ce qui rend possibles la vélocité et la comparaison à âge égal. Un post collecté après coup (un seul relevé après 7 jours) est accepté, avec la valeur finale marquée `approx`.
+**Relever plusieurs fois chaque post** (≈1h, 3h, 6h, 24h, 72h, 7j) : c'est ce qui rend possibles la vélocité et la comparaison à âge égal. Un post collecté après coup (un seul relevé après 7 jours) est accepté, avec la colonne `valeur_finale_approx` à vrai.
 
 ## Ce que calcule le moteur
 
 | Module | Indicateurs |
 |---|---|
-| `performance` | engagement pondéré par la rareté (`w_k = médiane(likes)/médiane(k)`), taux d'engagement lissé (bayésien), **z robuste / ratio / percentile à âge égal** par rapport aux N derniers posts du compte (même format), percentile dans la niche |
-| `velocity` | vélocité à 1h, vitesse max, demi-vie, traîne (V7j/V24h), **prédiction précoce** de V7j à partir de V3h, et son résidu (« outlier inexpliqué » v0) |
+| `performance` | engagement pondéré par la rareté (`w_k = médiane(likes)/médiane(k)`), taux d'engagement lissé (bayésien), **z robuste / ratio / percentile à âge égal** par rapport aux N derniers posts du compte (même format) ; la vélocité est `ratio_1h` ; percentile dans la niche |
+| `velocity` | vitesse max, demi-vie, traîne (V7j/V24h), **prédiction précoce** de V7j à partir de V3h, et son résidu (« outlier inexpliqué » v0) |
 | `virality` | forêt de diffusion, profondeur, amplification, **viralité structurelle** (Goel et al. 2016), communautés touchées et leur entropie, taux de partage lissé, classe `aucune / directe / cascade / cascade_multi` |
 | `conversation` | classification des commentaires (interchangeable, ex. un LLM), commentateurs uniques, profondeur des fils, part substantielle, détection de bots |
 | `narratives` | extraction des affirmations, embeddings, regroupement en ligne en **narratifs**, adoption, durée de vie, dérive, **impact informationnel** `I_p` |
@@ -60,7 +60,7 @@ Engine(comment_classifier=mon_llm,       # list[str] -> list[label]
        embedder=modele_semantique)       # list[str] -> matrice normalisée
 ```
 
-Par défaut : un classifieur heuristique et un TF-IDF haché, sans dépendance. Avec un modèle sémantique, remonter `Config.narrative_threshold` (≈0,8).
+Par défaut : un classifieur heuristique et un TF-IDF haché, sans dépendance. Le seuil de regroupement des narratifs appartient à l'embedder (attribut `threshold` : 0,40 pour le TF-IDF haché, 0,8 par défaut pour un embedder qui n'en déclare pas). `Config.narrative_threshold` le force si besoin.
 
 ## Validation
 

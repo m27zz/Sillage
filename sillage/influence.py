@@ -7,12 +7,13 @@ Les abonnés ne servent qu'à comparer : `ecart_influence_audience` = pct(influe
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 import numpy as np
 import pandas as pd
 
 from .config import Config
-from .stats import pct_rank
+from .stats import mean_pct_rank, pct_rank
 
 
 def pagerank(nodes: list[str], edges: list[tuple[str, str, float]], damping: float = 0.85,
@@ -35,10 +36,9 @@ def pagerank(nodes: list[str], edges: list[tuple[str, str, float]], damping: flo
         new = np.full(n, (1 - damping) / n) + damping * r[dangling].sum() / n
         if len(src):
             np.add.at(new, dst, damping * r[src] * w / out_w[src])
-        if np.abs(new - r).sum() < tol:
-            r = new
+        delta, r = np.abs(new - r).sum(), new
+        if delta < tol:
             break
-        r = new
     return dict(zip(nodes, r))
 
 
@@ -47,7 +47,8 @@ def influence(accounts: pd.DataFrame, posts: pd.DataFrame, post_table: pd.DataFr
     end = posts["published_at"].max()
     window = posts[posts["published_at"] >= end - pd.Timedelta(days=cfg.influence_window_days)]
     in_window = set(window["post_id"])
-    acc_of = posts.set_index("post_id")["account_id"]
+    meta = posts.set_index("post_id")
+    acc_of = meta["account_id"]
     followers = accounts.set_index("account_id")["followers"]
     ids = accounts["account_id"].tolist()
 
@@ -65,25 +66,26 @@ def influence(accounts: pd.DataFrame, posts: pd.DataFrame, post_table: pd.DataFr
 
     # Portée déclenchée : comptes (distincts) ayant repris ce compte, pondérés par log(1 + abonnés).
     repreneurs: dict[str, set] = {a: set() for a in ids}
-    pr_edges: dict[tuple[str, str], float] = {}
+    pr_edges: Counter = Counter()  # (compte qui reprend, compte repris) -> nombre de reprises
+    acc_map, log_followers = acc_of.to_dict(), np.log1p(followers.fillna(0)).to_dict()
     for tgt, src in forest.parent.items():
-        a_src, a_tgt = acc_of[src], acc_of[tgt]
+        a_src, a_tgt = acc_map[src], acc_map[tgt]
         if a_src == a_tgt or src not in in_window:
             continue
         repreneurs[a_src].add(a_tgt)
-        pr_edges[(a_tgt, a_src)] = pr_edges.get((a_tgt, a_src), 0.0) + 1.0
+        pr_edges[(a_tgt, a_src)] += 1.0
     out["portee_declenchee"] = pd.Series(
-        {a: sum(math.log1p(followers.get(x, 0) or 0) for x in s) for a, s in repreneurs.items()})
+        {a: sum(log_followers.get(x, 0.0) for x in s) for a, s in repreneurs.items()})
 
     # Initiateur : présent parmi les premiers q % d'un narratif adopté ensuite par ≥ k autres comptes.
     init = pd.Series(0, index=ids, dtype=float)
     if not post_narr.empty:
         pn = post_narr[post_narr["post_id"].isin(in_window)].assign(
             account_id=lambda d: d["post_id"].map(acc_of),
-            t=lambda d: d["post_id"].map(posts.set_index("post_id")["published_at"]))
+            t=lambda d: d["post_id"].map(meta["published_at"]))
         for _, g in pn.groupby("narratif_id"):
             if g["account_id"].nunique() - 1 < cfg.initiator_min_adopters:
-                continue
+                continue  # raccourci : la plupart des narratifs ont trop peu de comptes
             g = g.sort_values("t")
             k = max(1, math.ceil(cfg.initiator_quantile * len(g)))
             first = set(g["account_id"].iloc[:k])
@@ -93,7 +95,7 @@ def influence(accounts: pd.DataFrame, posts: pd.DataFrame, post_table: pd.DataFr
 
     out["centralite"] = pd.Series(pagerank(ids, [(u, v, w) for (u, v), w in pr_edges.items()]))
 
-    comps = ["constance", "declenchement", "portee_declenchee", "initiateur", "centralite"]
-    out["score_influence"] = pd.concat([pct_rank(out[c]) for c in comps], axis=1).mean(axis=1, skipna=True)
+    out["score_influence"] = mean_pct_rank(
+        out[["constance", "declenchement", "portee_declenchee", "initiateur", "centralite"]])
     out["ecart_influence_audience"] = pct_rank(out["score_influence"]) - pct_rank(out["abonnes"])
     return out.sort_values("score_influence", ascending=False)

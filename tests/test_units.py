@@ -6,7 +6,7 @@ import pytest
 
 from sillage.config import Config
 from sillage.performance import rarity_weights, reference_sets
-from sillage.preprocess import interpolate_at_ages
+from sillage.preprocess import interpolate_at_ages, snapshot_ages
 from sillage.stats import entropy, percentile_of, robust_z, shrink_scale, smoothed_rate
 from sillage.influence import pagerank
 from sillage.virality import Forest, build_forest, structural_virality, subtree_sizes
@@ -55,10 +55,14 @@ def test_interpolation_exact_inside_and_nan_outside():
     assert math.isnan(out[168])
 
 
-def test_interpolation_enforces_monotonicity():
-    s = _snap([1.0, 3.0, 6.0], [100.0, 90.0, 200.0])  # 90 = bruit de collecte
-    out = interpolate_at_ages(s, (1, 3, 6), ("views",), final_age_h=168).set_index("age_h")["views"]
-    assert out[3] == pytest.approx(100)
+def test_snapshot_ages_enforces_monotonicity():
+    t0 = pd.Timestamp("2026-01-01", tz="UTC")
+    posts = pd.DataFrame({"post_id": ["p"], "published_at": [t0]})
+    snaps = pd.DataFrame({"post_id": "p", "captured_at": [t0 + pd.Timedelta(hours=h) for h in (1, 3, 6)],
+                          "views": [100.0, 90.0, 200.0], "likes": [-5.0, 1.0, 2.0],  # bruit de collecte
+                          **{m: np.nan for m in ("comments", "shares", "saves")}})
+    s = snapshot_ages(posts, snaps)
+    assert s["views"].tolist() == [100, 100, 200] and s["likes"].tolist() == [0, 1, 2]
 
 
 def test_backfilled_post_gets_approx_final_value():
@@ -96,10 +100,10 @@ def _forest(pairs):
 
 def test_structural_virality_star_and_chain():
     star = _forest([("r", f"x{i}") for i in range(3)])  # n=4 -> 2(n-1)/n = 1.5
-    assert structural_virality("r", star, subtree_sizes(star, ["r"])) == pytest.approx(1.5)
+    assert structural_virality("r", star.descendants("r"), subtree_sizes(star, ["r"])) == pytest.approx(1.5)
     chain = _forest([("a", "b"), ("b", "c")])  # n=3 -> W=4 -> 2·4/6
-    assert structural_virality("a", chain, subtree_sizes(chain, ["a"])) == pytest.approx(8 / 6)
-    assert structural_virality("c", chain, subtree_sizes(chain, ["c"])) == 0
+    assert structural_virality("a", chain.descendants("a"), subtree_sizes(chain, ["a"])) == pytest.approx(8 / 6)
+    assert structural_virality("c", chain.descendants("c"), subtree_sizes(chain, ["c"])) == 0
 
 
 def test_build_forest_rejects_time_travel_and_keeps_first_parent():
