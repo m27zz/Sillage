@@ -105,3 +105,17 @@ def community_spread(accounts: Iterable, communities) -> tuple[int, float]:
     Un compte sans communauté connue compte comme sa propre communauté."""
     comms = [communities.get(a, a) for a in accounts]
     return len(set(comms)), entropy(comms)
+
+
+def auc(scores, positive) -> float:
+    """Aire sous la courbe ROC (Mann-Whitney) : probabilité qu'un positif ait un score plus élevé
+    qu'un négatif. 0,5 = hasard, 1 = séparation parfaite. NaN si une classe est vide."""
+    s = pd.Series(np.asarray(scores, float))
+    pos = np.asarray(positive, bool)
+    ok = s.notna().to_numpy()
+    s, pos = s[ok], pos[ok]
+    n_pos, n_neg = int(pos.sum()), int((~pos).sum())
+    if n_pos == 0 or n_neg == 0:
+        return np.nan
+    ranks = s.rank(method="average").to_numpy()
+    return float((ranks[pos].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))

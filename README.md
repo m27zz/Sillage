@@ -55,6 +55,24 @@ Pas encore collectés : **les commentaires** et **les reprises** (stitch, duo), 
 
 Pour une nouvelle plateforme : implémenter `sillage/collect/base.py:Source` (`account`, `recent_posts`, `comments`).
 
+## Interface
+
+```bash
+.venv/bin/pip install -e ".[ui]"
+.venv/bin/python -m sillage ui                  # base de collecte (data/sillage.db), sinon démo
+.venv/bin/python -m sillage ui --demo           # corpus synthétique
+```
+
+S'ouvre sur http://localhost:8501. Cinq pages :
+
+- **Vue d'ensemble** : volumes, poids d'engagement, état de la collecte par compte, relevés par jour.
+- **Posts** : tableau filtrable des scores (percentiles). Cliquer sur un post pour voir son profil, sa courbe de vues à âge égal face aux posts de référence du compte (médiane et quartiles), sa cascade de reprises et ses commentaires.
+- **Comptes** : influence face à audience. Bleu = plus influent que son nombre d'abonnés ne le laisse croire.
+- **Narratifs** : thèmes détectés, avec leur adoption dans le temps compte par compte.
+- **Étiquetage** : étiquetage à l'aveugle (scores masqués), puis calibration. On répond à « s'est-il propagé ? » et « a-t-il été repris ? ». L'AUC dit si chaque score sépare les « oui » des « non ». Les étiquettes vont dans la table `labels` de la base (`out/demo/etiquettes.db` en démo) et s'exportent en CSV.
+
+Les scores sont mis en cache et recalculés automatiquement quand la base change. Le bouton « Recalculer les scores » force le recalcul.
+
 ## Données d'entrée (contrat avec la brique de collecte)
 
 | Fichier | Colonnes (entre crochets : optionnelles) |

@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     shares INTEGER, saves INTEGER, PRIMARY KEY (post_id, captured_at));
 CREATE TABLE IF NOT EXISTS comments (
     comment_id TEXT PRIMARY KEY, post_id TEXT NOT NULL, author TEXT, text TEXT, created_at TEXT, parent_id TEXT);
+CREATE TABLE IF NOT EXISTS labels (
+    post_id TEXT NOT NULL, question TEXT NOT NULL, value TEXT NOT NULL, labeled_at TEXT,
+    PRIMARY KEY (post_id, question));
 CREATE TABLE IF NOT EXISTS edges (
     source_post TEXT NOT NULL, target_post TEXT NOT NULL, type TEXT, created_at TEXT,
     PRIMARY KEY (source_post, target_post));
@@ -114,6 +117,14 @@ class Store:
                 "INSERT OR IGNORE INTO comments VALUES (?, ?, ?, ?, ?, ?)",
                 [(c.comment_id, c.post_id, c.author, c.text, iso(c.created_at), c.parent_id) for c in comments])
 
+    # ------------------------------------------------------------ étiquettes
+    def set_label(self, post_id: str, question: str, value: str, now: datetime) -> None:
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO labels VALUES (?, ?, ?, ?)", (post_id, question, value, iso(now)))
+
+    def labels(self) -> pd.DataFrame:
+        return pd.read_sql_query("SELECT * FROM labels", self.db)
+
     # ----------------------------------------------------------------- export
     def counts(self) -> dict[str, int]:
         return {t: self.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
@@ -123,7 +134,7 @@ class Store:
         q = lambda sql: pd.read_sql_query(sql, self.db)
         return Dataset(
             accounts=q("SELECT account_id, platform, handle, followers, community, niche FROM accounts"),
-            posts=q("SELECT post_id, account_id, published_at, format, text FROM posts"),
+            posts=q("SELECT post_id, account_id, published_at, format, text, url FROM posts"),
             snapshots=q("SELECT * FROM snapshots"),
             comments=q("SELECT * FROM comments"),
             edges=q("SELECT * FROM edges"),

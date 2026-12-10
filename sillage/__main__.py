@@ -5,6 +5,7 @@
   python -m sillage run --db data/sillage.db [--out DOSSIER]    base de collecte -> moteur
   python -m sillage collect tick --comptes comptes.csv [--db data/sillage.db] [--cookies cookies.txt]
   python -m sillage collect status [--db data/sillage.db]
+  python -m sillage ui [--db data/sillage.db] [--demo]              interface (Streamlit)
 """
 
 import argparse
@@ -62,12 +63,28 @@ def main() -> None:
     c.add_argument("--cookies", help="cookies.txt (format Netscape) d'un compte connecté")
     c.add_argument("--pause", type=float, default=3.0, help="pause entre deux comptes (s)")
 
+    u = sub.add_parser("ui", help="ouvrir l'interface")
+    u.add_argument("--db", default=DEFAULT_DB)
+    u.add_argument("--demo", action="store_true", help="ouvrir sur le corpus synthétique")
+    u.add_argument("--port", type=int, default=8501)
+    u.add_argument("--page", default="vue", help="vue, posts, comptes, narratifs ou etiquetage")
+
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
     pd.set_option("display.width", 160)
 
     if args.cmd == "collect":
         return _collect(args)
+    if args.cmd == "ui":
+        import subprocess
+        from pathlib import Path
+        app = Path(__file__).parent / "ui" / "app.py"
+        # headless : pas d'invite de premier lancement (e-mail), pas d'ouverture auto du navigateur (WSL).
+        cmd = [sys.executable, "-m", "streamlit", "run", str(app), "--server.port", str(args.port),
+               "--server.headless", "true", "--browser.gatherUsageStats", "false",
+               "--theme.light.primaryColor", "#257de0", "--theme.dark.primaryColor", "#338ced", "--", "--db", args.db, "--page", args.page] + (["--demo"] if args.demo else [])
+        print(f"Interface Sillage : http://localhost:{args.port}  (Ctrl+C pour arrêter)", flush=True)
+        sys.exit(subprocess.call(cmd))
     if args.cmd == "demo":
         ds, _ = generate(seed=args.seed)
         ds.to_dir(f"{args.out}/donnees")
