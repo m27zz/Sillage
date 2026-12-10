@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .config import Config
-from .stats import smoothed_rate
+from .stats import pooled_smoothed_rate
 
 LABELS = ("question", "accord", "desaccord", "ajout", "tag", "bruit", "suspect")
 SUBSTANTIVE = ("question", "desaccord", "ajout")
@@ -79,8 +79,9 @@ def label_comments(comments: pd.DataFrame, posts: pd.DataFrame, accounts: pd.Dat
 
 def conversation(labeled: pd.DataFrame, posts: pd.DataFrame, latest: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     idx = pd.Index(posts["post_id"], name="post_id")
+    part_cols = [f"part_{l}" for l in LABELS]
     cols = ["commentaires_collectes", "ratio_auteurs_uniques", "profondeur_fils", "taux_conversation",
-            "score_conversation", *[f"part_{l}" for l in LABELS], "part_substantiel"]
+            "score_conversation", *part_cols, "part_substantiel"]
     if labeled.empty:
         return pd.DataFrame(np.nan, index=idx, columns=cols)
 
@@ -89,23 +90,20 @@ def conversation(labeled: pd.DataFrame, posts: pd.DataFrame, latest: pd.DataFram
     out = pd.DataFrame(index=idx)
     out["commentaires_collectes"] = g.size().reindex(idx).fillna(0).astype(int)
     out["ratio_auteurs_uniques"] = g["author"].nunique() / g.size()
-    shares = pd.crosstab(c["post_id"], c["label"], normalize="index")
-    for l in LABELS:
-        out[f"part_{l}"] = shares[l] if l in shares.columns else 0.0
-    present = out["commentaires_collectes"] > 0
-    out.loc[~present, [f"part_{l}" for l in LABELS]] = np.nan
+    # Parts par étiquette ; un post sans commentaire collecté reste à NaN.
+    parts = (pd.crosstab(c["post_id"], c["label"], normalize="index")
+             .reindex(columns=list(LABELS), fill_value=0.0).add_prefix("part_"))
+    out = out.join(parts)
     out["part_substantiel"] = out[[f"part_{l}" for l in SUBSTANTIVE]].sum(axis=1, min_count=1)
 
     # Profondeur : part des commentaires de premier niveau qui reçoivent au moins une réponse.
     replied = set(labeled["parent_id"].dropna().astype(str))
     top = c[c["parent_id"].isna()]
-    out["profondeur_fils"] = top.assign(r=top["comment_id"].isin(replied)).groupby("post_id")["r"].mean()
+    out["profondeur_fils"] = top["comment_id"].isin(replied).groupby(top["post_id"]).mean()
 
-    # Taux de conversation = commentateurs uniques estimés / vues (lissé).
+    # Taux de conversation = commentateurs uniques estimés / vues (lissé vers le taux du corpus).
     lat = latest.reindex(idx)
     est_unique = lat["comments"] * out["ratio_auteurs_uniques"]
-    ok = est_unique.notna() & lat["views"].gt(0)
-    prior = est_unique[ok].sum() / lat["views"][ok].sum() if ok.any() else 0.0
-    out["taux_conversation"] = smoothed_rate(est_unique, lat["views"], prior, cfg.rate_prior_weight)
+    out["taux_conversation"] = pooled_smoothed_rate(est_unique, lat["views"], cfg.rate_prior_weight)
     out["score_conversation"] = out["part_substantiel"] * out["taux_conversation"] * 1000
-    return out
+    return out[cols]

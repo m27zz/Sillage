@@ -1,10 +1,9 @@
 """Validation de bout en bout contre la vérité terrain du corpus synthétique."""
 
-import numpy as np
 import pandas as pd
 import pytest
 
-from sillage import Config, Dataset, Engine
+from sillage import Dataset, Engine
 from sillage.synthetic import generate
 
 

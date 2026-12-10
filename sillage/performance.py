@@ -1,12 +1,13 @@
 """Performance : le post a-t-il fait mieux que d'habitude ?"""
 
 import math
+import warnings
 
 import numpy as np
 import pandas as pd
 
 from .config import Config
-from .stats import percentile_of, pct_rank, robust_center_scale, robust_z, smoothed_rate
+from .stats import percentile_cols, pct_rank, pooled_smoothed_rate, robust_center_scale_cols, robust_z_cols
 
 
 # ---------------------------------------------------------------- engagement
@@ -71,75 +72,78 @@ def reference_sets(posts: pd.DataFrame, cfg: Config) -> tuple[dict[str, list[str
 
 
 # ------------------------------------------------------------------- outliers
-def prior_scales(views_wide: pd.DataFrame, account_of: pd.Series) -> dict:
+def ref_positions(index: pd.Index, refs: dict) -> dict[str, np.ndarray]:
+    """Convertit une fois les références (ids) en positions de ligne dans `index` (ids absents ignorés)."""
+    pos = {pid: i for i, pid in enumerate(index)}
+    return {pid: np.array([pos[r] for r in ids if r in pos], dtype=int) for pid, ids in refs.items()}
+
+
+def prior_scales(log_values: np.ndarray, account_codes: np.ndarray, min_n: int) -> np.ndarray:
     """Échelle a priori par âge : médiane, sur les comptes, de l'échelle robuste de log(1+vues)."""
-    out = {}
-    if views_wide.empty:
-        return out
-    acc = account_of.reindex(views_wide.index)
-    for a in views_wide.columns:
-        scales = [robust_center_scale(np.log1p(g.dropna().to_numpy(float)))[1]
-                  for _, g in views_wide[a].groupby(acc.values) if g.notna().sum() >= 5]
-        scales = [s for s in scales if np.isfinite(s)]
-        out[a] = float(np.median(scales)) if scales else np.nan
-    return out
+    per_account = []
+    for code in np.unique(account_codes):
+        _, scale, n = robust_center_scale_cols(log_values[account_codes == code])
+        per_account.append(np.where(n >= min_n, scale, np.nan))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(np.vstack(per_account), axis=0) if per_account else np.full(log_values.shape[1], np.nan)
 
 
-def outlier_scores(post_ids, views_wide: pd.DataFrame, refs: dict, cfg: Config,
+def outlier_scores(post_ids, views_wide: pd.DataFrame, ref_pos: dict, cfg: Config,
                    account_of: pd.Series) -> pd.DataFrame:
     """z robuste, ratio à la médiane et percentile, à âge égal, pour chaque âge standard."""
-    rows = []
     ages = list(cfg.ages_h)
-    prior = prior_scales(views_wide, account_of)
-    for pid in post_ids:
-        row: dict = {"post_id": pid}
-        ref = refs.get(pid, [])
-        final_age = np.nan
-        for a in ages:
-            z = ratio = pct = np.nan
-            if pid in views_wide.index and a in views_wide.columns:
-                x = views_wide.at[pid, a]
-                refv = views_wide[a].reindex(ref).dropna().to_numpy(float)
-                if np.isfinite(x) and refv.size >= cfg.ref_min_values:
-                    z = robust_z(np.log1p(x), np.log1p(refv), prior.get(a, np.nan), cfg.scale_prior_weight)
-                    med = float(np.median(refv))
-                    ratio = x / med if med > 0 else np.nan
-                    pct = percentile_of(x, refv)
-            row[f"z_{a}h"], row[f"ratio_{a}h"], row[f"pct_{a}h"] = z, ratio, pct
-            if np.isfinite(z):
-                final_age = a
-        row["age_score_h"] = final_age
-        if np.isfinite(final_age):
-            a = int(final_age)
-            row["z"], row["ratio"], row["pct_compte"] = row[f"z_{a}h"], row[f"ratio_{a}h"], row[f"pct_{a}h"]
-        else:
-            row["z"] = row["ratio"] = row["pct_compte"] = np.nan
-        rows.append(row)
-    return pd.DataFrame(rows).set_index("post_id")
+    arr = views_wide.reindex(columns=ages).to_numpy(float)
+    logs = np.log1p(arr)
+    prior = prior_scales(logs, account_of.reindex(views_wide.index).to_numpy(), cfg.ref_min)
+    row_of = {pid: i for i, pid in enumerate(views_wide.index)}
+    no_ref = np.empty(0, dtype=int)
+
+    post_ids = list(post_ids)
+    Z, R, P = (np.full((len(post_ids), len(ages)), np.nan) for _ in range(3))
+    for i, pid in enumerate(post_ids):
+        row = row_of.get(pid)
+        if row is None:
+            continue
+        refs = ref_pos.get(pid, no_ref)
+        block = arr[refs]
+        enough = np.isfinite(block).sum(axis=0) >= cfg.ref_min_values
+        Z[i] = np.where(enough, robust_z_cols(logs[row], logs[refs], prior, cfg.scale_prior_weight), np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(block, axis=0) if len(refs) else np.full(len(ages), np.nan)
+            R[i] = np.where(enough & (med > 0), arr[row] / med, np.nan)
+        P[i] = np.where(enough, percentile_cols(arr[row], block), np.nan)
+
+    out = pd.DataFrame(index=pd.Index(post_ids, name="post_id"))
+    for j, a in enumerate(ages):
+        out[f"z_{a}h"], out[f"ratio_{a}h"], out[f"pct_{a}h"] = Z[:, j], R[:, j], P[:, j]
+
+    # Score retenu = âge le plus avancé où le z existe.
+    has_z = np.isfinite(Z)
+    last = np.where(has_z.any(axis=1), len(ages) - 1 - np.argmax(has_z[:, ::-1], axis=1), -1)
+    pick = lambda m: np.where(last >= 0, m[np.arange(len(post_ids)), last], np.nan)
+    out["age_score_h"] = np.where(last >= 0, np.asarray(ages, float)[last], np.nan)
+    out["z"], out["ratio"], out["pct_compte"] = pick(Z), pick(R), pick(P)
+    return out
 
 
 # ---------------------------------------------------------------- assemblage
 def performance(posts: pd.DataFrame, accounts: pd.DataFrame, latest: pd.DataFrame, views_wide: pd.DataFrame,
-                refs: dict, modes: dict, weights: dict, cfg: Config) -> pd.DataFrame:
+                ref_pos: dict, modes: dict, weights: dict, cfg: Config) -> pd.DataFrame:
     account_of = posts.set_index("post_id")["account_id"]
-    out = outlier_scores(posts["post_id"], views_wide, refs, cfg, account_of)
+    out = outlier_scores(posts["post_id"], views_wide, ref_pos, cfg, account_of)
     out["mode_reference"] = pd.Series(modes)
 
     lat = latest.reindex(out.index)
     e = engagement(lat, weights)
     views = lat["views"]
+    acc = account_of.reindex(out.index)
     out["engagement"] = e
     out["er_brut"] = e / views.where(views > 0)
-
-    # Prior = taux d'engagement global du compte.
-    acc = posts.set_index("post_id")["account_id"].reindex(out.index)
-    ok = e.notna() & views.notna() & (views > 0)
-    sums = pd.DataFrame({"e": e[ok], "v": views[ok], "acc": acc[ok]}).groupby("acc")[["e", "v"]].sum()
-    prior = (sums["e"] / sums["v"]).reindex(acc).to_numpy()
-    out["er"] = smoothed_rate(e.to_numpy(float), views.to_numpy(float), prior, cfg.er_prior_weight)
+    out["er"] = pooled_smoothed_rate(e, views, cfg.er_prior_weight, groups=acc)  # prior = taux global du compte
 
     # Percentile du ratio au sein de la niche (« surperforme-t-il plus que les autres ne surperforment ? »).
     niche = accounts.set_index("account_id")["niche"].reindex(acc).to_numpy()
-    out["pct_niche"] = (pd.DataFrame({"ratio": out["ratio"], "niche": niche}, index=out.index)
-                        .groupby("niche")["ratio"].transform(pct_rank))
+    out["pct_niche"] = out["ratio"].groupby(niche).transform(pct_rank)
     return out

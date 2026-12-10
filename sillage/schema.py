@@ -45,6 +45,11 @@ def _utc(s: pd.Series) -> pd.Series:
     return pd.to_datetime(s, utc=True, errors="coerce")
 
 
+def _handle(s: pd.Series) -> pd.Series:
+    """Pseudo normalisé : sans @, en minuscules."""
+    return s.fillna("").astype(str).str.lstrip("@").str.lower()
+
+
 def _check(df: pd.DataFrame, table: str) -> pd.DataFrame:
     missing = [c for c in REQUIRED[table] if c not in df.columns]
     if missing:
@@ -97,7 +102,7 @@ class Dataset:
         acc = _check(self.accounts, "accounts")
         acc["account_id"] = acc["account_id"].astype(str)
         acc["followers"] = pd.to_numeric(acc["followers"], errors="coerce")
-        acc["handle"] = acc["handle"].fillna("").astype(str).str.lstrip("@").str.lower()
+        acc["handle"] = _handle(acc["handle"])
         if acc["account_id"].duplicated().any():
             raise ValueError("accounts: account_id dupliqués")
 
@@ -128,7 +133,7 @@ class Dataset:
         com = _empty("comments") if self.comments is None else _check(self.comments, "comments")
         com["post_id"] = com["post_id"].astype(str)
         com["comment_id"] = com["comment_id"].astype(str)
-        com["author"] = com["author"].fillna("").astype(str).str.lstrip("@").str.lower()
+        com["author"] = _handle(com["author"])
         com["text"] = com["text"].fillna("").astype(str)
         com["created_at"] = _utc(com["created_at"])
         com["parent_id"] = com["parent_id"].where(com["parent_id"].notna(), None)

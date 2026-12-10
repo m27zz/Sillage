@@ -33,6 +33,7 @@ class Config:
     # Vélocité / prédiction.
     velocity_age_h: int = 1
     early_age_h: int = 3
+    tail_base_age_h: int = 24  # traîne = V(final) / V(tail_base)
     max_first_snapshot_h: float = 6.0  # au-delà, pas de demi-vie calculable
 
     # Influence.
@@ -41,7 +42,8 @@ class Config:
     initiator_min_adopters: int = 3
 
     # Narratifs / impact informationnel.
-    narrative_threshold: float = 0.40  # calibré (synthétique) pour l'embedder par hachage ; à recalibrer sur réel
+    # Seuil de similarité : None = celui de l'embedder (attribut `threshold`), 0.8 pour un embedder qui n'en a pas.
+    narrative_threshold: float | None = None
     impact_tau_h: float = 48.0
     impact_edge_bonus: float = 3.0
     descendant_min_sim: float = 0.5
@@ -54,3 +56,10 @@ class Config:
     suspect_threshold: float = 0.30
     long_tail_threshold: float = 2.0
     cascade_multi_min_communities: int = 3
+
+    def __post_init__(self):
+        special = {"final_age_h": self.final_age_h, "velocity_age_h": self.velocity_age_h,
+                   "early_age_h": self.early_age_h, "tail_base_age_h": self.tail_base_age_h}
+        missing = {k: v for k, v in special.items() if v not in self.ages_h}
+        if missing:
+            raise ValueError(f"ces âges doivent faire partie de ages_h={self.ages_h} : {missing}")

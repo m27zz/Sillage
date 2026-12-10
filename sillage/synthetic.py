@@ -114,16 +114,16 @@ def generate(seed: int = 7, n_accounts: int = 40, n_communities: int = 4, n_topi
         truth.origin_account[int(t)] = origin_acc
         pool = [a for a in acc_param if a != origin_acc and (kind == "multi" or acc_param[a]["comm"] == comm)]
         adopters = rng.choice(pool, min(len(pool), 14 if kind == "multi" else 8), replace=False)
-        cascade = [(origin, t0)]
+        cascade = [origin]
         t_prev = t0
         for a in adopters:
             t_prev = t_prev + pd.Timedelta(hours=float(rng.exponential(10)) + 0.5)
             pid = add_post(str(a), t_prev, int(t), mult=2.0)
             if rng.random() < 0.75:  # reprise explicite (sinon reprise implicite : même message, sans lien)
-                parent = origin if rng.random() < 0.45 else cascade[int(rng.integers(len(cascade)))][0]
+                parent = origin if rng.random() < 0.45 else cascade[int(rng.integers(len(cascade)))]
                 edges.append({"source_post": parent, "target_post": pid,
                               "type": str(rng.choice(["stitch", "duo", "citation"])), "created_at": t_prev})
-            cascade.append((pid, t_prev))
+            cascade.append(pid)
 
     posts_df = pd.DataFrame(posts)
 
@@ -135,7 +135,7 @@ def generate(seed: int = 7, n_accounts: int = 40, n_communities: int = 4, n_topi
         if mult == 1.0 and rng.random() < 0.05:
             mult = float(np.exp(rng.normal(2.3, 0.3)))
             truth.outliers.add(r.post_id)
-        suspect = mult == 1.0 and r.post_id not in truth.outliers and rng.random() < 0.04
+        suspect = mult == 1.0 and rng.random() < 0.04  # mult == 1 exclut déjà les outliers
         if suspect:
             truth.suspects.add(r.post_id)
         v7 = p["followers"] * p["reach"] * np.exp(rng.normal(0, 0.5)) * mult + 50
