@@ -7,13 +7,14 @@ dependencies = ["pandas>=2.2", "numpy>=1.26", "networkx>=3.2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+tiktok = ["yt-dlp>=2025.1"]
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["sillage"]
+packages = ["sillage", "sillage.collect"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

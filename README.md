@@ -27,6 +27,34 @@ res = Engine().run(Dataset.from_dir("donnees/"))
 print(res.summary()); res.save("out/")
 ```
 
+## Collecte (TikTok)
+
+```bash
+.venv/bin/pip install -e ".[tiktok]"
+printf 'handle,community,niche\ncompte1,c1,ma_niche\ncompte2,c2,ma_niche\n' > comptes.csv
+.venv/bin/python -m sillage collect tick --comptes comptes.csv   # un passage
+.venv/bin/python -m sillage collect status                       # état de la base
+.venv/bin/python -m sillage run --db data/sillage.db             # moteur sur les données collectées
+```
+
+Le principe est de lancer un passage toutes les 10 minutes avec cron. Chaque passage n'interroge que les comptes dont c'est le tour :
+
+```
+*/10 * * * * cd /chemin/vers/sillage && .venv/bin/python -m sillage collect tick --comptes comptes.csv >> data/collecte.log 2>&1
+```
+
+- **Une requête par compte** : la liste des vidéos contient déjà vues, likes, commentaires, partages et enregistrements.
+- **Fréquence** : toutes les 15 min si le compte a un post de moins de 7h, sinon toutes les 60 min. Le relevé à 1h n'est donc garanti que pour les posts découverts à temps.
+- **Relevés** : juste après 1h, 3h, 6h, 24h, 72h, 7j et 14j ; plus rien au-delà de 15 jours.
+- **1er passage sur un compte** : 60 jours d'historique, un relevé par post (`valeur_finale_approx`).
+- **Abonnés** : rafraîchis une fois par jour, avec historique (`follower_history`).
+- **Compte connecté** : facultatif, `--cookies cookies.txt` (format Netscape).
+- **Base** : SQLite, `data/sillage.db` par défaut ; les relevés s'accumulent et ne sont jamais écrasés.
+
+Pas encore collectés : **les commentaires** et **les reprises** (stitch, duo), d'où les axes conversation et viralité vides sur TikTok pour l'instant. TikTok arrondit les grands compteurs (précision ≈ 0,1 %). Toutes les vidéos ont le format `video` (la liste ne distingue pas les diaporamas de façon fiable).
+
+Pour une nouvelle plateforme : implémenter `sillage/collect/base.py:Source` (`account`, `recent_posts`, `comments`).
+
 ## Données d'entrée (contrat avec la brique de collecte)
 
 | Fichier | Colonnes (entre crochets : optionnelles) |
