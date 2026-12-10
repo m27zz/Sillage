@@ -31,6 +31,7 @@ class Results:
     weights: dict
     config: Config
     warnings: list[str] = field(default_factory=list)
+    references: dict = field(default_factory=dict)  # post_id -> ids des posts de référence
 
     def save(self, path: str | Path) -> None:
         path = Path(path)
@@ -118,7 +119,7 @@ class Engine:
         accounts_out["communaute"] = communities
 
         return Results(table, self._profile(table), accounts_out, narr, post_narr, labeled, at_age, weights, cfg,
-                       ds.warnings)
+                       ds.warnings, refs)
 
     def _profile(self, t: pd.DataFrame) -> pd.DataFrame:
         """Profil à 5 axes, chacun en percentile du corpus, plus les drapeaux."""
