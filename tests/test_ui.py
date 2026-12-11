@@ -11,8 +11,8 @@ from sillage.synthetic import generate
 
 pytest.importorskip("streamlit")
 from sillage.ui import charts  # noqa: E402
-from sillage.ui.data import (calibration, cascade_dot, labeling_queue, load, narrative_posts,  # noqa: E402
-                             posts_table, reference_curve)
+from sillage.ui.data import (calibration, cascade_dot, family_posts, hashtag_posts, hashtags_table,  # noqa: E402
+                             labeling_queue, load, narrative_posts, posts_table, reference_curve)
 
 APP = Path(__file__).parents[1] / "sillage" / "ui" / "app.py"
 
@@ -80,6 +80,23 @@ def test_labeling_queue_and_calibration(bundle):
     assert cal[("viral", "viralite")] > 0.9 and cal[("reprise", "impact")] > 0.9
     done = labels.assign(labeled_at=None)
     assert not set(sample) & set(labeling_queue(b, done, "aleatoire"))
+
+
+def test_hashtag_views(bundle):
+    b, truth = bundle
+    shown = hashtags_table(b, min_accounts=2)
+    assert not shown["generique"].any() and shown["premier"].str.startswith("@").all()
+    assert hashtags_table(b, 1, show_generic=True)["generique"].sum() == len(truth.generic_tags)
+
+    tag, origin = next(iter(truth.movement_tags.items()))
+    posts = hashtag_posts(b, tag)
+    assert posts["publie"].is_monotonic_increasing and posts["compte"].iloc[0] == b.handles[origin]
+
+    fam = family_posts(b, "balanceton*")
+    assert set(fam["variante"].str.lower()) == {"#" + t for t in truth.tag_families["balanceton*"]}
+    for mode in ("light", "dark"):
+        assert charts.narrative_timeline(fam, mode, row="variante").to_dict()
+        assert charts.narrative_timeline(posts, mode).to_dict()
 
 
 @pytest.mark.parametrize("page", ["vue", "posts", "comptes", "narratifs", "etiquetage"])

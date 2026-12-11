@@ -12,8 +12,9 @@ import streamlit as st
 
 from sillage.collect.store import Store
 from sillage.ui import charts
-from sillage.ui.data import (ANSWERS, QUESTIONS, Bundle, calibration, cascade_dot, labeling_queue, load,
-                             narrative_posts, posts_table, reference_curve)
+from sillage.ui.data import (ANSWERS, PHASE_LABELS, QUESTIONS, Bundle, calibration, cascade_dot, family_posts,
+                             hashtag_posts, hashtags_table, labeling_queue, load, narrative_posts, posts_table,
+                             reference_curve)
 
 st.set_page_config(page_title="Sillage", page_icon=":material/waves:", layout="wide")
 
@@ -130,6 +131,8 @@ def _post_detail(pid: str):
         flags.append(":material/hourglass_bottom: longue traîne")
     if row["valeur_finale_approx"]:
         flags.append(":material/info: collecté après coup : valeur à 7j estimée")
+    if prof["bourrage_hashtags"]:
+        flags.append(f":material/tag: bourrage de hashtags ({int(row['n_hashtags'])})")
     if flags:
         st.caption(" · ".join(flags))
 
@@ -167,7 +170,8 @@ def page_posts():
     f = st.columns([2, 2, 2, 3])
     comptes = f[0].multiselect("Compte", sorted(t["compte"].dropna().unique()), placeholder="Tous")
     classes = f[1].multiselect("Diffusion", sorted(t["diffusion"].dropna().unique()), placeholder="Toutes")
-    drapeaux = f[2].multiselect("Drapeaux", ["engagement suspect", "longue traîne"], placeholder="Aucun filtre")
+    drapeaux = f[2].multiselect("Drapeaux", ["engagement suspect", "longue traîne", "bourrage de hashtags"],
+                                placeholder="Aucun filtre")
     texte = f[3].text_input("Rechercher dans le texte")
     if comptes:
         t = t[t["compte"].isin(comptes)]
@@ -177,6 +181,8 @@ def page_posts():
         t = t[t["suspect"]]
     if "longue traîne" in drapeaux:
         t = t[t["longue_traine"]]
+    if "bourrage de hashtags" in drapeaux:
+        t = t[t["bourrage"]]
     if texte:
         t = t[t["texte"].str.contains(texte, case=False, na=False, regex=False)]
     st.caption(f"{n(len(t))} posts · cliquer sur une ligne pour le détail")
@@ -185,12 +191,13 @@ def page_posts():
     event = st.dataframe(
         t, hide_index=True, width="stretch", height=380, on_select="rerun", selection_mode="single-row",
         key="posts_table",
-        column_order=["compte", "publie", "texte", "vues", "ratio", "performance", "velocite", "viralite",
+        column_order=["compte", "publie", "texte", "hashtags", "vues", "ratio", "performance", "velocite", "viralite",
                       "conversation", "impact", "diffusion", "suspect", "lien"],
         column_config={
             "compte": "Compte",
             "publie": st.column_config.DatetimeColumn("Publié (UTC)", format="DD/MM/YY HH:mm"),
             "texte": st.column_config.TextColumn("Texte", width="medium"),
+            "hashtags": st.column_config.TextColumn("Hashtags", width="small"),
             "vues": st.column_config.NumberColumn("Vues", format="localized"),
             "ratio": st.column_config.NumberColumn("× médiane", format="%.1f"),
             "performance": pct("Perf."), "velocite": pct("Vélocité"), "viralite": pct("Viralité"),
@@ -208,12 +215,12 @@ def page_accounts():
     st.header("Comptes : influence face à audience")
     a = B.results.accounts.assign(compte=lambda d: d.index.map(B.handles))
     st.caption("L'influence se mesure par l'effet produit : régularité au-dessus de son habitude, reprises "
-               "déclenchées, narratifs lancés, place dans le graphe des reprises. **Bleu = plus influent que son "
+               "déclenchées, narratifs et hashtags lancés, place dans le graphe des reprises. **Bleu = plus influent que son "
                "audience ne le laisse croire** (sous-coté), rouge = l'inverse.")
     st.altair_chart(charts.influence_chart(a, MODE), width="stretch")
     st.dataframe(
         a[["compte", "abonnes", "n_posts", "score_influence", "ecart_influence_audience", "constance",
-           "declenchement", "initiateur", "communaute"]],
+           "declenchement", "initiateur", "hashtags_lances", "communaute"]],
         hide_index=True, width="stretch", column_config={
             "compte": "Compte", "abonnes": st.column_config.NumberColumn("Abonnés", format="localized"),
             "n_posts": "Posts (fenêtre)",
@@ -221,13 +228,120 @@ def page_accounts():
             "ecart_influence_audience": st.column_config.NumberColumn("Écart", format="%+.0f"),
             "constance": st.column_config.NumberColumn("Constance", format="percent"),
             "declenchement": st.column_config.NumberColumn("Reprises / post", format="%.2f"),
-            "initiateur": st.column_config.NumberColumn("Narratifs lancés", format="%d"),
+            "initiateur": st.column_config.NumberColumn("Narratifs lancés", format="%d",
+                                                        help="Narratifs détectés et hashtags confondus"),
+            "hashtags_lances": st.column_config.NumberColumn("dont hashtags", format="%d"),
             "communaute": "Communauté",
         })
 
 
+POST_COLUMNS = {
+    "compte": "Compte", "publie": st.column_config.DatetimeColumn("Publié (UTC)", format="DD/MM/YY HH:mm"),
+    "vues": st.column_config.NumberColumn("Vues", format="localized"),
+    "impact": st.column_config.ProgressColumn("Impact", min_value=0, max_value=100, format="%.0f"),
+    "texte": "Texte", "variante": "Variante"}
+
+
 def page_narratives():
     st.header("Narratifs")
+    st.caption("Deux façons de suivre un message : les **hashtags**, des narratifs nommés par les créateurs "
+               "eux-mêmes (#balanceton…), et les narratifs **détectés dans le texte**, quand un même message "
+               "circule sans étiquette commune.")
+    tab_tags, tab_fam, tab_text = st.tabs(["Hashtags", "Familles de hashtags", "Détectés dans le texte"])
+    with tab_tags:
+        _hashtags_tab()
+    with tab_fam:
+        _families_tab()
+    with tab_text:
+        _text_narratives_tab()
+
+
+def _hashtags_tab():
+    tags = B.results.hashtags
+    if tags.empty:
+        st.info("Aucun hashtag dans les textes collectés.")
+        return
+    c = st.columns([3, 2])
+    top = int(max(2, tags["n_comptes"].max()))
+    min_c = c[0].slider("Comptes minimum", 1, top, 2, key="tags_min")
+    show_generic = c[1].toggle("Afficher les génériques (#fyp, #pourtoi…)", value=False)
+    shown = hashtags_table(B, min_c, show_generic)
+    st.caption(f"{n(len(shown))} hashtags · cliquer sur une ligne pour voir son adoption")
+    event = st.dataframe(
+        shown, hide_index=True, width="stretch", height=320, on_select="rerun", selection_mode="single-row",
+        key="tags_table",
+        column_order=["forme", "phase", "n_comptes", "n_communautes", "premier", "deja_present", "debut", "pic",
+                      "duree_de_vie_h", "t50_adoption_h", "portee_vues", "derive", "famille", "narratifs_lies"],
+        column_config={
+            "forme": "Hashtag", "phase": "Phase", "n_comptes": "Comptes", "n_communautes": "Communautés",
+            "premier": st.column_config.TextColumn("Premier compte", help="Premier compte du panel à l'utiliser"),
+            "deja_present": st.column_config.CheckboxColumn(
+                "Déjà présent", help="Apparu dès le début de la collecte : il circulait sans doute avant, le "
+                                     "premier compte observé ne l'a pas forcément lancé"),
+            "debut": st.column_config.DatetimeColumn("Début (UTC)", format="DD/MM/YY"),
+            "pic": st.column_config.DatetimeColumn("Pic", format="DD/MM/YY", help="Jour où il a été le plus utilisé"),
+            "duree_de_vie_h": st.column_config.NumberColumn("Durée de vie (h)", format="%.0f"),
+            "t50_adoption_h": st.column_config.NumberColumn(
+                "Adoption 50 % (h)", format="%.0f", help="Délai pour que la moitié des comptes l'aient adopté"),
+            "portee_vues": st.column_config.NumberColumn("Portée (vues)", format="localized"),
+            "derive": st.column_config.NumberColumn(
+                "Dérive", format="%.2f", help="À quel point le message des derniers posts s'éloigne des premiers"),
+            "famille": "Famille",
+            "narratifs_lies": st.column_config.TextColumn("Narratifs liés", help="Narratifs détectés dans le texte "
+                                                                                 "de ses posts"),
+        })
+    rows = event.selection.rows
+    if not rows:
+        return
+    row = shown.iloc[rows[0]]
+    st.subheader(f"Adoption de {row['forme']}")
+    facts = [f"premier compte observé : {row['premier']}", f"{row['n_comptes']} comptes",
+             f"{row['n_communautes']} communautés", f"phase : {row['phase']}"]
+    if row["famille"]:
+        facts.append(f"famille {row['famille']}")
+    st.caption(" · ".join(facts))
+    if row["deja_present"]:
+        st.caption(":material/info: Déjà en circulation au début de la collecte : le premier compte observé ne "
+                   "l'a pas forcément lancé.")
+    posts = hashtag_posts(B, row["hashtag"])
+    st.altair_chart(charts.narrative_timeline(posts, MODE), width="stretch")
+    st.dataframe(posts, hide_index=True, width="stretch", column_config=POST_COLUMNS)
+
+
+def _families_tab():
+    fam = B.results.hashtag_families
+    st.caption("Une famille regroupe les variantes d'un même modèle (#balancetonporc, #balancetonbar…) ou d'une "
+               "même racine (#metoo, #metooinceste). **Lanceurs** : nombre de comptes différents ayant lancé une "
+               "variante, signe que le modèle est repris et décliné. Le rapprochement se fait sur les lettres : "
+               "le vérifier à l'œil.")
+    if fam.empty:
+        st.info("Aucune famille de hashtags détectée.")
+        return
+    shown = fam.assign(phase=fam["phase"].map(PHASE_LABELS))
+    event = st.dataframe(
+        shown, hide_index=True, width="stretch", height=min(320, 38 + 35 * len(shown)), on_select="rerun",
+        selection_mode="single-row", key="fam_table",
+        column_order=["famille", "n_variantes", "variantes", "lanceurs", "n_comptes", "n_posts", "debut", "phase",
+                      "portee_vues"],
+        column_config={
+            "famille": "Famille", "n_variantes": "Variantes", "variantes": st.column_config.TextColumn(
+                "Dans l'ordre d'apparition", width="large"),
+            "lanceurs": "Lanceurs", "n_comptes": "Comptes", "n_posts": "Posts",
+            "debut": st.column_config.DatetimeColumn("Début (UTC)", format="DD/MM/YY"), "phase": "Phase",
+            "portee_vues": st.column_config.NumberColumn("Portée (vues)", format="localized"),
+        })
+    rows = event.selection.rows
+    if not rows:
+        return
+    name = shown.iloc[rows[0]]["famille"]
+    st.subheader(f"Variantes de {name}")
+    posts = family_posts(B, name)
+    st.altair_chart(charts.narrative_timeline(posts, MODE, row="variante"), width="stretch")
+    st.dataframe(posts, hide_index=True, width="stretch",
+                 column_order=["variante", "compte", "publie", "vues", "impact", "texte"], column_config=POST_COLUMNS)
+
+
+def _text_narratives_tab():
     narr = B.results.narratives
     if narr.empty:
         st.info("Aucun narratif détecté (pas de texte exploitable).")
@@ -257,11 +371,7 @@ def page_narratives():
     posts = narrative_posts(B, nid)
     st.subheader(f"Adoption du narratif {nid}")
     st.altair_chart(charts.narrative_timeline(posts, MODE), width="stretch")
-    st.dataframe(posts, hide_index=True, width="stretch", column_config={
-        "compte": "Compte", "publie": st.column_config.DatetimeColumn("Publié (UTC)", format="DD/MM/YY HH:mm"),
-        "vues": st.column_config.NumberColumn("Vues", format="localized"),
-        "impact": st.column_config.ProgressColumn("Impact", min_value=0, max_value=100, format="%.0f"),
-        "texte": "Texte"})
+    st.dataframe(posts, hide_index=True, width="stretch", column_config=POST_COLUMNS)
 
 
 def page_labels():

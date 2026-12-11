@@ -80,14 +80,17 @@ def influence_chart(accounts: pd.DataFrame, mode: str = "light") -> alt.Chart:
     ).properties(height=380)
 
 
-def narrative_timeline(posts: pd.DataFrame, mode: str = "light") -> alt.Chart:
-    """Adoption d'un narratif : chaque point est un post (taille = vues)."""
+def narrative_timeline(posts: pd.DataFrame, mode: str = "light", row: str = "compte") -> alt.Chart:
+    """Adoption d'un narratif ou d'un hashtag : chaque point est un post (taille = vues), une ligne par `row`
+    (compte, ou variante d'une famille de hashtags), dans l'ordre d'apparition."""
     pal = _pal(mode)
     d = posts.assign(publie=posts["publie"].dt.tz_convert(None))
-    order = d.sort_values("publie").drop_duplicates("compte")["compte"].tolist()
+    order = d.sort_values("publie").drop_duplicates(row)[row].tolist()
     return alt.Chart(d).mark_circle(color=pal["serie"], opacity=0.8, stroke=pal["neutre"], strokeWidth=1).encode(
-        x=alt.X("publie:T", title="Publication (UTC)", axis=alt.Axis(format="%d/%m")),
-        y=alt.Y("compte:N", sort=order, title=None),
+        # Au plus une graduation par jour : sinon « 16/11 » apparaît deux fois sur un intervalle court.
+        x=alt.X("publie:T", title="Publication (UTC)",
+                axis=alt.Axis(format="%d/%m", tickCount=alt.TickCount(interval="day", step=1), labelOverlap=True)),
+        y=alt.Y(f"{row}:N", sort=order, title=None, axis=alt.Axis(labelLimit=260)),
         size=alt.Size("vues:Q", title="Vues", scale=alt.Scale(range=[60, 600]), legend=None),
         tooltip=[alt.Tooltip("compte:N", title="Compte"), alt.Tooltip("publie:T", title="Publié", format="%d/%m %H:%M"),
                  alt.Tooltip("vues:Q", title="Vues", format=",.0f"), alt.Tooltip("texte:N", title="Texte")],

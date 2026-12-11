@@ -20,6 +20,8 @@ QUESTIONS = {
     "reprise": "Son message a-t-il été repris par d'autres comptes ?",
 }
 ANSWERS = ("oui", "non", "incertain")
+PHASE_LABELS = {"emergent": "émergent", "en_croissance": "en croissance", "stable": "stable",
+                "en_declin": "en déclin", "eteint": "éteint"}
 DEMO_LABELS = Path("out/demo/etiquettes.db")
 
 
@@ -64,6 +66,7 @@ def posts_table(b: Bundle) -> pd.DataFrame:
         "compte": p["account_id"].map(b.handles),
         "publie": p["published_at"],
         "texte": text.reindex(p.index).str.slice(0, 90),
+        "hashtags": p["hashtags"],
         "vues": p["dernier_views"],
         "ratio": p["ratio"],
         "performance": prof["performance"],
@@ -74,6 +77,7 @@ def posts_table(b: Bundle) -> pd.DataFrame:
         "diffusion": prof["classe_diffusion"],
         "suspect": prof["suspect"],
         "longue_traine": prof["longue_traine"],
+        "bourrage": prof["bourrage_hashtags"],
         "lien": b.urls.reindex(p.index),
     }, index=p.index).sort_values("publie", ascending=False)
 
@@ -116,15 +120,38 @@ def cascade_dot(b: Bundle, post_id: str, max_nodes: int = 60) -> str | None:
     return "\n".join(lines)
 
 
-def narrative_posts(b: Bundle, narrative_id: str) -> pd.DataFrame:
-    pn = b.results.post_narratives
-    ids = pn.loc[pn["narratif_id"] == narrative_id, "post_id"]
-    p = b.results.posts.loc[ids]
+def _post_rows(b: Bundle, ids) -> pd.DataFrame:
+    p = b.results.posts.loc[list(ids)]
     text = b.dataset.posts.set_index("post_id")["text"]
     return pd.DataFrame({
         "compte": p["account_id"].map(b.handles), "publie": p["published_at"], "vues": p["dernier_views"],
         "impact": b.results.profile["impact"].reindex(p.index), "texte": text.reindex(p.index).str.slice(0, 90),
-    }, index=p.index).sort_values("publie")
+    }, index=p.index)
+
+
+def narrative_posts(b: Bundle, narrative_id: str) -> pd.DataFrame:
+    pn = b.results.post_narratives
+    return _post_rows(b, pn.loc[pn["narratif_id"] == narrative_id, "post_id"]).sort_values("publie")
+
+
+def hashtag_posts(b: Bundle, hashtag: str) -> pd.DataFrame:
+    ph = b.results.post_hashtags
+    return _post_rows(b, ph.loc[ph["hashtag"] == hashtag, "post_id"]).sort_values("publie")
+
+
+def hashtags_table(b: Bundle, min_accounts: int = 1, show_generic: bool = False) -> pd.DataFrame:
+    h = b.results.hashtags
+    h = h[(h["n_comptes"] >= min_accounts) & (show_generic | ~h["generique"])]
+    return h.assign(premier=h["premier_compte"].map(b.handles), phase=h["phase"].map(PHASE_LABELS))
+
+
+def family_posts(b: Bundle, family: str) -> pd.DataFrame:
+    """Posts d'une famille de hashtags, une ligne par (post, variante) ; colonne « variante »."""
+    tags = b.results.hashtags
+    members = tags.loc[tags["famille"] == family, ["hashtag", "forme"]]
+    ph = b.results.post_hashtags.merge(members, on="hashtag")
+    rows = _post_rows(b, ph["post_id"]).reset_index()
+    return rows.assign(variante=ph["forme"].to_numpy()).sort_values("publie")
 
 
 # --------------------------------------------------------------- étiquetage
