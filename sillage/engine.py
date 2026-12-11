@@ -10,6 +10,7 @@ import pandas as pd
 
 from .config import METRICS, Config
 from .conversation import Classifier, conversation, heuristic_classifier, label_comments
+from .hashtags import hashtags
 from .influence import influence
 from .narratives import ClaimExtractor, Embedder, narratives
 from .performance import performance, rarity_weights, ref_positions, reference_sets
@@ -32,6 +33,9 @@ class Results:
     config: Config
     warnings: list[str] = field(default_factory=list)
     references: dict = field(default_factory=dict)  # post_id -> ids des posts de référence
+    hashtags: pd.DataFrame = field(default_factory=pd.DataFrame)         # hashtags : narratifs déclarés
+    hashtag_families: pd.DataFrame = field(default_factory=pd.DataFrame)  # familles de variantes
+    post_hashtags: pd.DataFrame = field(default_factory=pd.DataFrame)     # post_id, hashtag
 
     def save(self, path: str | Path) -> None:
         path = Path(path)
@@ -43,6 +47,9 @@ class Results:
         self.post_narratives.to_csv(path / "post_narratifs.csv", index=False)
         self.comments.to_csv(path / "commentaires_etiquetes.csv", index=False)
         self.at_age.to_csv(path / "metriques_par_age.csv", index=False)
+        self.hashtags.to_csv(path / "hashtags.csv", index=False)
+        self.hashtag_families.to_csv(path / "familles_hashtags.csv", index=False)
+        self.post_hashtags.to_csv(path / "post_hashtags.csv", index=False)
         (path / "meta.json").write_text(json.dumps(
             {"poids_engagement": self.weights, "config": asdict(self.config), "avertissements": self.warnings},
             indent=2, ensure_ascii=False, default=str))
@@ -65,6 +72,13 @@ class Results:
         block("Influence (effet produit, pas abonnés)", a,
               ["abonnes", "score_influence", "ecart_influence_audience", "initiateur", "declenchement"])
         block("Narratifs les plus repris", n, ["narratif_id", "n_comptes", "n_communautes", "duree_de_vie_h", "mots_cles"])
+        if not self.hashtags.empty:
+            h = self.hashtags[~self.hashtags["generique"]]
+            block("Hashtags les plus repris (hors génériques)", h,
+                  ["forme", "n_comptes", "n_communautes", "premier_compte", "phase", "famille"])
+        if not self.hashtag_families.empty:
+            block("Familles de hashtags", self.hashtag_families, ["famille", "n_variantes", "lanceurs", "n_comptes",
+                                                                  "variantes"])
         flags = self.profile
         lines.append(f"Drapeaux : {int(flags['suspect'].sum())} posts à engagement suspect, "
                      f"{int(flags['longue_traine'].sum())} en longue traîne")
@@ -108,18 +122,27 @@ class Engine:
         narr, post_narr, narr_by_post = narratives(posts, latest, communities, forest, cfg,
                                                    self.claim_extractor, self.embedder)
 
+        now = pd.concat([posts["published_at"], ds.snapshots["captured_at"]]).max()
+        tags, tag_families, post_tags, tags_by_post = hashtags(
+            posts, latest, communities, narr_by_post["narratif_id"], cfg, now, self.embedder)
+
         base = posts.set_index("post_id")[["account_id", "published_at", "format"]]
         # Valeur finale estimée sur un post collecté après coup (1er relevé > âge final).
         base["valeur_finale_approx"] = at_age.groupby("post_id")["approx"].any().reindex(base.index, fill_value=False)
         table = (base.join(latest.add_prefix("dernier_"))
-                 .join(perf).join(vel).join(vir).join(conv).join(narr_by_post))
+                 .join(perf).join(vel).join(vir).join(conv).join(narr_by_post).join(tags_by_post))
         table["communaute"] = table["account_id"].map(communities)
 
-        accounts_out = influence(accounts, posts, table, forest, post_narr, cfg)
+        # Un hashtag (hors générique, et apparu pendant la collecte) se lance comme un narratif : id « #hashtag ».
+        launchable = tags.loc[~tags["generique"] & ~tags["deja_present"], "hashtag"] if len(tags) else []
+        launches = pd.concat([post_narr[["post_id", "narratif_id"]],
+                              post_tags[post_tags["hashtag"].isin(launchable)]
+                              .assign(narratif_id=lambda d: "#" + d["hashtag"])[["post_id", "narratif_id"]]])
+        accounts_out = influence(accounts, posts, table, forest, launches, cfg)
         accounts_out["communaute"] = communities
 
         return Results(table, self._profile(table), accounts_out, narr, post_narr, labeled, at_age, weights, cfg,
-                       ds.warnings, refs)
+                       ds.warnings, refs, tags, tag_families, post_tags)
 
     def _profile(self, t: pd.DataFrame) -> pd.DataFrame:
         """Profil à 5 axes, chacun en percentile du corpus, plus les drapeaux."""
@@ -135,4 +158,5 @@ class Engine:
         prof["suspect"] = t["part_suspect"].fillna(0) >= cfg.suspect_threshold
         prof["longue_traine"] = t["traine"].fillna(0) >= cfg.long_tail_threshold
         prof["surprise"] = t["residu"]
+        prof["bourrage_hashtags"] = t["n_hashtags"] >= cfg.hashtag_stuffing
         return prof

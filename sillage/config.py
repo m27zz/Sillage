@@ -48,6 +48,16 @@ class Config:
     impact_edge_bonus: float = 3.0
     descendant_min_sim: float = 0.5
 
+    # Hashtags (narratifs déclarés par les créateurs).
+    hashtag_generic_share: float = 0.5           # présent chez ≥ 50 % des comptes (panel ≥ 10 comptes) -> générique
+    hashtag_generic_extra: tuple[str, ...] = ()  # à traiter comme génériques en plus de la liste connue
+    hashtag_family_prefix: int = 7               # mêmes 7 premières lettres -> même famille (#balanceton…)
+    hashtag_family_min_root: int = 5             # hashtag d'au moins 5 lettres au début d'un autre (#metoo…)
+    hashtag_censor_days: float = 7.0             # apparu dans les 7 premiers jours de la collecte -> déjà présent
+    hashtag_dead_h: float = 168.0                # inutilisé depuis 7 j -> éteint ; apparu depuis < 7 j -> émergent
+    hashtag_trend_window_h: float = 72.0         # croissance / déclin : 72 dernières heures face aux 72 précédentes
+    hashtag_stuffing: int = 8                    # drapeau « bourrage de hashtags » à partir de 8
+
     # Communautés.
     min_shared_commenters: int = 2
     seed: int = 0

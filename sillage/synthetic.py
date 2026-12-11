@@ -1,8 +1,10 @@
 """Générateur de corpus synthétique réaliste, AVEC vérité terrain, pour valider le moteur
 avant d'avoir des données scrapées.
 
-Injecte : outliers, posts à longue traîne, engagement gonflé (bots), et des narratifs qui se propagent
-(cascades mono-communauté et multi-communautés) à partir d'un compte initiateur.
+Injecte : outliers, posts à longue traîne, engagement gonflé (bots), des narratifs qui se propagent
+(cascades mono-communauté et multi-communautés) à partir d'un compte initiateur, et des hashtags :
+génériques (#fyp…), de niche (un par sujet), et de mouvement portés par les cascades, dont deux familles
+(#balanceton… et une racine déclinée #X -> #Xaussi).
 """
 
 from __future__ import annotations
@@ -40,6 +42,9 @@ class Truth:
     propagating: dict = field(default_factory=dict)      # topic -> "multi" | "mono"
     origin_post: dict = field(default_factory=dict)      # topic -> post_id
     origin_account: dict = field(default_factory=dict)   # topic -> account_id
+    generic_tags: set = field(default_factory=set)        # hashtags génériques (clés normalisées)
+    movement_tags: dict = field(default_factory=dict)     # hashtag de mouvement -> compte qui l'a lancé
+    tag_families: dict = field(default_factory=dict)      # famille (« balanceton* ») -> ensemble de hashtags
 
 
 def generate(seed: int = 7, n_accounts: int = 40, n_communities: int = 4, n_topics: int = 16, days: int = 60,
@@ -85,6 +90,7 @@ def generate(seed: int = 7, n_accounts: int = 40, n_communities: int = 4, n_topi
     posts: list[dict] = []
     edges: list[dict] = []
     boost: dict[str, float] = {}
+    cascades: dict[int, list[str]] = {}  # topic propagé -> posts de sa cascade (origine d'abord)
 
     def add_post(acc: str, t_pub: pd.Timestamp, topic: int, mult: float = 1.0) -> str:
         pid = f"p{len(posts):05d}"
@@ -124,8 +130,10 @@ def generate(seed: int = 7, n_accounts: int = 40, n_communities: int = 4, n_topi
                 edges.append({"source_post": parent, "target_post": pid,
                               "type": str(rng.choice(["stitch", "duo", "citation"])), "created_at": t_prev})
             cascade.append(pid)
+        cascades[int(t)] = cascade
 
     posts_df = pd.DataFrame(posts)
+    posts_df["text"] = _add_hashtags(posts_df, topics, cascades, prop_topics, truth, np.random.default_rng(seed + 1))
 
     # Métriques et snapshots.
     snaps, comments = [], []
@@ -185,3 +193,38 @@ def generate(seed: int = 7, n_accounts: int = 40, n_communities: int = 4, n_topi
 
     ds = Dataset(accounts, posts_df, pd.DataFrame(snaps), pd.DataFrame(comments), pd.DataFrame(edges))
     return ds, truth
+
+
+def _add_hashtags(posts: pd.DataFrame, topics, cascades: dict, prop_topics, truth: Truth, rng) -> pd.Series:
+    """Ajoute des hashtags à la fin des textes. Générateur aléatoire séparé : le reste du corpus est inchangé."""
+    tags: dict[str, list[str]] = {pid: [] for pid in posts["post_id"]}
+    for pid in posts["post_id"]:
+        for g in ("fyp", "pourtoi", "viral"):  # génériques connus
+            if rng.random() < 0.2:
+                tags[pid].append(f"#{g}")
+        if rng.random() < 0.3:  # générique « maison », repéré parce que tous les comptes l'utilisent
+            tags[pid].append("#astuce")
+        if rng.random() < 0.4:  # hashtag de niche : un par sujet
+            tags[pid].append(f"#{topics[truth.topic_of_post[pid]][0][1]}")
+    truth.generic_tags = {"fyp", "pourtoi", "viral", "astuce"}
+
+    # Mouvements portés par les cascades : 2 variantes #BalanceTon…, une racine déclinée, un hashtag isolé.
+    for j, t in enumerate(prop_topics):
+        word = topics[int(t)][0][0]
+        cascade = cascades[int(t)]
+        if j < 2:
+            root, variant = f"BalanceTon{word.capitalize()}", None
+        elif j == 2:
+            root, variant = word.capitalize(), f"{word.capitalize()}Aussi"
+        else:
+            root, variant = f"Stop{word.capitalize()}", None
+        truth.movement_tags[root.lower()] = truth.origin_account[int(t)]
+        tags[cascade[0]].append(f"#{root}")
+        for pid in cascade[1:]:
+            if rng.random() < 0.85:
+                tags[pid].append(f"#{variant}" if variant and rng.random() < 0.4 else f"#{root}")
+        if variant:
+            truth.tag_families[f"{word}*"] = {root.lower(), variant.lower()}
+    names = [r.lower() for r in truth.movement_tags if r.startswith("balanceton")]
+    truth.tag_families["balanceton*"] = set(names)
+    return posts["text"] + pd.Series({pid: "".join(" " + x for x in v) for pid, v in tags.items()})[posts["post_id"]].to_numpy()

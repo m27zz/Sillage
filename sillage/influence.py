@@ -78,12 +78,14 @@ def influence(accounts: pd.DataFrame, posts: pd.DataFrame, post_table: pd.DataFr
         {a: sum(log_followers.get(x, 0.0) for x in s) for a, s in repreneurs.items()})
 
     # Initiateur : présent parmi les premiers q % d'un narratif adopté ensuite par ≥ k autres comptes.
+    # Les hashtags (id « #… ») sont des narratifs déclarés : comptés aussi à part dans `hashtags_lances`.
     init = pd.Series(0, index=ids, dtype=float)
+    tags_launched = pd.Series(0, index=ids, dtype=int)
     if not post_narr.empty:
         pn = post_narr[post_narr["post_id"].isin(in_window)].assign(
             account_id=lambda d: d["post_id"].map(acc_of),
             t=lambda d: d["post_id"].map(meta["published_at"]))
-        for _, g in pn.groupby("narratif_id"):
+        for nid, g in pn.groupby("narratif_id"):
             if g["account_id"].nunique() - 1 < cfg.initiator_min_adopters:
                 continue  # raccourci : la plupart des narratifs ont trop peu de comptes
             g = g.sort_values("t")
@@ -91,7 +93,10 @@ def influence(accounts: pd.DataFrame, posts: pd.DataFrame, post_table: pd.DataFr
             first = set(g["account_id"].iloc[:k])
             if len(set(g["account_id"]) - first) >= cfg.initiator_min_adopters:
                 init[list(first)] += 1
+                if str(nid).startswith("#"):
+                    tags_launched[list(first)] += 1
     out["initiateur"] = init
+    out["hashtags_lances"] = tags_launched
 
     out["centralite"] = pd.Series(pagerank(ids, [(u, v, w) for (u, v), w in pr_edges.items()]))
 
